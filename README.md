@@ -59,7 +59,8 @@ can't keep everything: headings and links, for example, aren't kept.
 
 ## Install
 
-1. Copy the `.snplg` file to the **MyStyle** folder on your Supernote.
+1. Download the `.snplg` file from the [latest release](https://github.com/rdeangelisiii/supernote-multitool/releases/latest)
+   and copy it to the **MyStyle** folder on your Supernote.
 2. On the Supernote, go to **Settings > Apps > Plugins > Choose Installation Package** and pick the file.
 3. Open a note. When asked, allow Multitool to read and change files.
 
