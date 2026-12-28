@@ -1,0 +1,15 @@
+{
+  "name": "Multitool",
+  "desc": "A floating toolbar and more for Supernote notes: quick tools, shortcuts, a zoom window for writing, and a clipboard.",
+  "iconPath": "assets/icon.png",
+  "versionName": "1.0.2",
+  "versionCode": "120",
+  "pluginID": "ftbar7k2q9xw4m1c",
+  "pluginKey": "FloatingToolbar",
+  "jsMainPath": "index",
+  "author": "Multitool",
+  "uses-permissions": [
+    "plugin.permission.FILE:READ",
+    "plugin.permission.FILE:WRITE"
+  ]
+}
