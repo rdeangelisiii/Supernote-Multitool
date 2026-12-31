@@ -1,5 +1,6 @@
 // What the toolbar buttons do. Runs in the plugin's background JS runtime.
 import { ours, ownChange, ownDelete } from './ownchange';
+import { docText, inDoc, isNote, NOTES_ONLY, setDocText, setInDoc, worksInDoc } from './pageapp';
 import { magWriteOpen, setPageTool, magPageChanged, magPageCheck, magPageTouch, toggleMagWrite } from './magwrite';
 import { noteSetEnd, noteUsedEnd } from './eraserend';
 import { dropInsert } from './insertscreen';
@@ -16,7 +17,7 @@ import { cleanUpTextBox, insertTextBox, textBoxDiag, textBoxPending } from './te
 import { describe, moveOnto, offPageDiag, scanOffPage, shrinkable, shrinkOnto, slideAllOnto, type OffPageItem, type OffPageScan } from './offpage';
 import { eraseTapSpots } from './tapspots';
 import { layerDiag, otherLayersHint } from './layers';
-import { PluginCommAPI, PluginFileAPI, PluginManager, PluginNoteAPI } from 'sn-plugin-lib';
+import { PluginCommAPI, PluginDocAPI, PluginFileAPI, PluginManager, PluginNoteAPI } from 'sn-plugin-lib';
 import {
   Toolbar,
   onHostTool,
@@ -230,11 +231,19 @@ function noteBarTouched(bar: number[] = [0, 0, 116, screen.height]): boolean {
 }
 
 /** Whether NOTE only said its own pen again, and nobody chose it. */
-function sameNotePen(e: { type?: number; size?: number; color?: number; bar?: number[] }): boolean {
-  const s = getSettings(), said = `${e.type}|${e.size}|${e.color}`, before = s.notePen;
-  if (said !== before) updateSettings({ notePen: said });
+function sameNotePen(e: { type?: number; size?: number; color?: number; bar?: number[]; doc?: boolean; picked?: boolean }): boolean {
+  const s = getSettings(), said = `${e.type}|${e.size}|${e.color}`, key = e.doc ? 'docPen' : 'notePen', before = s[key]; // the Document app has its own
+  if (said !== before) updateSettings({ [key]: said });
   if (!s.lastPen) return false; // the first start: the toolbar begins with NOTE's pen
+  if (e.doc) return !e.picked; // it tells, see HostLog
   return (before === undefined || said === before) && !noteBarTouched(e.bar);
+}
+
+/** The pen a line in the system log tells of. NOTE gives the width as a step of its list, the Document app as the pen service has it. */
+function toldPen(e: { type?: number; size?: number; color?: number; doc?: boolean }): PenState {
+  const mine = pen(), type = e.type ?? mine.type;
+  const width = typeof e.size !== 'number' ? mine.width : e.doc ? snapWidth(type, e.size) : widthFromLog(type, e.size);
+  return { type, width, color: e.color ?? mine.color };
 }
 
 /** NOTE said its own pen again: the toolbar's tool goes on. false: there's nothing to put back. */
@@ -311,7 +320,16 @@ function onNoteEraser(e: { kind: string; type?: number; size?: number }) {
 }
 
 /** NOTE sent a tool (from the system log): follow it, unless it is only NOTE refreshing. */
-function onNoteTool(e: { kind: Tool | 'gesture' | 'penEnd' | 'penEraser'; type?: number; size?: number; color?: number; line: string; bar?: number[] }) {
+function onNoteTool(e: { kind: Tool | 'gesture' | 'penEnd' | 'penEraser' | 'docText'; type?: number; size?: number; color?: number; line: string; bar?: number[]; doc?: boolean; picked?: boolean }) {
+  if (e.kind === 'docText') {
+    setDocText(e.type === 1);
+    return;
+  }
+  if (!!e.doc !== inDoc()) {
+    // The app that's coming to the front, or the one going, telling of its own tool: the toolbar's goes in once it's there (movedTo).
+    if (e.kind === 'pen') sameNotePen(e);
+    if (e.kind !== 'penEnd') return;
+  }
   if (e.kind === 'penEnd' || e.kind === 'penEraser') {
     onNoteEraser(e);
     return;
@@ -344,8 +362,9 @@ function onNoteTool(e: { kind: Tool | 'gesture' | 'penEnd' | 'penEraser'; type?:
   }
   if (e.kind === 'pen' && typeof e.type === 'number' && isKnownPen(e.type) && typeof e.size === 'number' && typeof e.color === 'number') {
     noteSig = sig;
-    if (sameNotePen(e) && keepToolbarPen({ type: e.type, width: widthFromLog(e.type, e.size), color: e.color })) return;
-  } else if (isNoteRefresh(sig)) {
+    if (sameNotePen(e) && keepToolbarPen(toldPen(e))) return;
+  } else if (e.doc ? !e.picked && toolbarToolInUse && activeTool : isNoteRefresh(sig)) {
+    // The Document app says whichever tool it has again and again, not only a pen.
     restoreToolbarTool().catch(err => log('restore tool failed', err));
     return;
   }
@@ -355,8 +374,7 @@ function onNoteTool(e: { kind: Tool | 'gesture' | 'penEnd' | 'penEraser'; type?:
   setPageTool(e.kind === 'pen' ? 0 : e.kind === 'eraser' && typeof e.type === 'number' && e.type >= 0 && e.type <= 2 ? 10 + e.type : -1);
   if (e.kind === 'pen') {
     if (typeof e.type === 'number' && isKnownPen(e.type)) {
-      const width = typeof e.size === 'number' ? widthFromLog(e.type, e.size) : pen().width;
-      rememberPen({ type: e.type, width, color: typeof e.color === 'number' ? e.color : pen().color });
+      rememberPen(toldPen(e));
     }
     setActive('pen');
   } else {
@@ -375,7 +393,7 @@ function num(v: unknown): number | undefined {
  */
 let sdkPen: string | null = null; // its last answer
 async function readHostPen(): Promise<void> {
-  if (logWorks) return;
+  if (logWorks || inDoc()) return;
   try {
     const res: any = await PluginCommAPI.getPenInfo();
     diag.sdk = JSON.stringify(res);
@@ -391,6 +409,32 @@ async function readHostPen(): Promise<void> {
     diag.sdk = `failed: ${String(e)}`;
     log('getPenInfo failed', e);
   }
+}
+
+/*
+ * From a note to a document, or back. Each app has a tool of its own, so the toolbar's is put in there: what its ring shows is
+ * what the pen does. The app says its own as it opens, before or after this (after: keepToolbarPen).
+ */
+const ARRIVE_MS = 500;
+let arrivals = 0;
+function movedTo(isDoc: boolean): void {
+  if (!setInDoc(isDoc)) return;
+  const mine = ++arrivals;
+  closeMenu();
+  noteSig = null;
+  touches = [];
+  pushConfig(); // the custom buttons that do nothing in a document are gray there
+  if (!shown) return;
+  void Toolbar.delay(ARRIVE_MS).then(async () => {
+    if (mine === arrivals && shown) await selectTool(activeTool ?? 'pen');
+  });
+}
+
+/** A tool was tapped while the Document app selects text: say why nothing happened. */
+function textToolOn(): boolean {
+  if (!docText()) return false;
+  showNote("Text selection is on in this PDF. Pick a pen on Supernote's own side bar first.");
+  return true;
 }
 
 let toolPicks = 0; // counts the tools chosen, here and in NOTE
@@ -463,7 +507,8 @@ function customsForToolbar(s: Settings): string {
   };
   const list = (s.customButtons ?? []).flatMap<Record<string, unknown>>((c, i) => {
     if (!c.enabled) return [];
-    const base = { id: `custom${i + 1}` };
+    const off = inDoc() && !worksInDoc(c.action);
+    const base = { id: `custom${i + 1}`, ...(off ? { off } : {}) };
     if (c.action === 'favorite') {
       const p = (s.favorites ?? [])[c.slot];
       if (!p) return [{ ...base, icon: 'text', text: `\u2606${c.slot + 1}` }]; // empty favorite slot
@@ -472,7 +517,7 @@ function customsForToolbar(s: Settings): string {
     if (c.action === 'eraser') return [{ ...base, icon: 'eraser', eraser: c.eraser }];
     if (c.action === 'rotate') return [{ ...base, icon: 'rotate' }];
     if (c.action === 'backPage') return [{ ...base, icon: 'back' }];
-    if (c.action === 'insert') return [{ ...base, icon: 'tray', menu: true, menuFirst: c.insert === 'all' }];
+    if (c.action === 'insert') return [{ ...base, icon: 'tray', menu: !off, menuFirst: !off && c.insert === 'all' }];
     if (c.action === 'magwrite') return [{ ...base, icon: 'magnify' }];
     if (c.action === 'quickTap') return [{ ...base, icon: 'quicktap' }];
     return [{ ...base, icon: 'text', text: symbols[c.action] ?? '?' }];
@@ -495,9 +540,11 @@ async function onCustom(id: CustomId): Promise<void> {
       showNote(`Favorite slot ${c.slot + 1} is empty. Save a pen there in the pen panel first.`);
       return;
     }
+    if (textToolOn()) return;
     await selectTool(id);
     return;
   }
+  if (inDoc() && !worksInDoc(c.action)) return showNote(NOTES_ONLY);
   if (c.action === 'quickTap') return; // the pen's taps and symbols come by onQuickTap; a finger's do nothing
   if (c.action === 'insert') return c.insert === 'all' ? showInsertMenu(id) : insertKind(c.insert ?? 'file');
   await runAction(c.action);
@@ -515,6 +562,7 @@ async function insertKind(kind: Exclude<InsertKind, 'all'>): Promise<void> {
 
 /** A custom button's action that isn't a tool. */
 async function runAction(action: Exclude<CustomAction, 'eraser' | 'favorite' | 'quickTap'>): Promise<void> {
+  if (inDoc() && !worksInDoc(action)) return showNote(NOTES_ONLY);
   if (action === 'magwrite') {
     if (!getSettings().magOn) {
       showNote('MagWrite is off. Turn it on in Settings > MagWrite.');
@@ -652,6 +700,7 @@ async function movedOnFromTextBox(cur?: { path: string; page: number } | null) {
 
 /** Page actions through the plugin SDK. Returns null when done, or why it didn't work. */
 async function runPageAction(action: CustomButton['action']): Promise<string | null> {
+  if (inDoc()) return turnDocPage(action);
   const cur = await currentPage();
   if (!cur) return pageError;
   notePage(cur.path, cur.page, true);
@@ -674,6 +723,20 @@ async function runPageAction(action: CustomButton['action']): Promise<string | n
   if (!res?.success || res.result === false) return sdkError(res);
   notePage(cur.path, to, true);
   return null;
+}
+
+/** The page buttons over a document. */
+async function turnDocPage(action: CustomButton['action']): Promise<string | null> {
+  const [pageRes, totalRes]: any[] = await Promise.all([PluginCommAPI.getCurrentPageNum(), PluginDocAPI.getCurrentTotalPages()]);
+  if (!pageRes?.success || typeof pageRes.result !== 'number') return `couldn't tell which page is open (${sdkError(pageRes)})`;
+  const page = pageRes.result, total = totalRes?.success && typeof totalRes.result === 'number' ? totalRes.result : -1;
+  if (action === 'lastPage' && total < 1) return `couldn't tell how many pages there are (${sdkError(totalRes)})`;
+  const to = action === 'prevPage' ? page - 1 : action === 'nextPage' ? page + 1 : action === 'firstPage' ? 0 : total - 1;
+  if (to < 0) return 'This is the first page.';
+  if (total > 0 && to >= total) return 'This is the last page.';
+  if (to === page) return null;
+  const res: any = await PluginCommAPI.jumpToPage(to);
+  return !res?.success || res.result === false ? sdkError(res) : null;
 }
 
 /**
@@ -853,13 +916,13 @@ function backInUse(): boolean {
 }
 
 async function checkPage() {
-  if (!backInUse()) return;
+  if (inDoc() || !backInUse()) return;
   try {
     const [pathRes, pageRes]: any[] = await Promise.all([
       PluginCommAPI.getCurrentFilePath(),
       PluginCommAPI.getCurrentPageNum(),
     ]);
-    if (pathRes?.success && pathRes.result && pageRes?.success && typeof pageRes.result === 'number') {
+    if (pathRes?.success && isNote(pathRes.result) && pageRes?.success && typeof pageRes.result === 'number') {
       notePage(pathRes.result, pageRes.result, false);
     }
   } catch {
@@ -949,6 +1012,17 @@ let lassoNote = '';
 let eraserNote = '';
 
 function showLassoMenu() {
+  if (inDoc()) {
+    lassoNote = '';
+    showMenu([
+      { type: 'width', dp: SMALL_PANEL_DP },
+      { type: 'item', id: '', label: 'Select All', enabled: false },
+      { type: 'item', id: '', label: 'Move off-page items onto the page', enabled: false },
+      { type: 'note', label: 'The gray ones only work in notes.' },
+    ]);
+    openMenu = 'lasso';
+    return;
+  }
   showMenu([
     { type: 'width', dp: SMALL_PANEL_DP },
     { type: 'item', id: 'selectAll', label: 'Select All' },
@@ -1092,6 +1166,22 @@ async function openSticker(): Promise<void> {
 
 function showEraserMenu(restore = false, removable = false, checked = false) {
   const mode = getSettings().eraserMode;
+  if (inDoc()) {
+    eraserNote = '';
+    showMenu([
+      { type: 'width', dp: SMALL_PANEL_DP },
+      { type: 'item', id: 'spot', label: 'Spot Eraser', checked: mode === 'spot' },
+      { type: 'item', id: 'stroke', label: 'Stroke Eraser', checked: mode === 'stroke' },
+      { type: 'item', id: 'region', label: 'Region Eraser', checked: mode === 'region' },
+      { type: 'divider' },
+      { type: 'item', id: '', label: 'Erase All (undoable)', enabled: false },
+      { type: 'item', id: '', label: 'Clear page', enabled: false },
+      { type: 'item', id: '', label: 'Multitool Clipboard', enabled: false },
+      { type: 'note', label: 'The gray ones only work in notes.' },
+    ]);
+    openMenu = 'eraser';
+    return;
+  }
   const note = eraserNote;
   showMenu([
     { type: 'width', dp: SMALL_PANEL_DP },
@@ -1449,6 +1539,10 @@ async function currentPage(): Promise<{ path: string; page: number } | null> {
     pageError = `couldn't tell which note is open (${sdkError(pathRes)})`;
     return null;
   }
+  if (!isNote(pathRes.result)) {
+    pageError = NOTES_ONLY;
+    return null;
+  }
   if (!pageRes?.success || typeof pageRes.result !== 'number') {
     pageError = `couldn't tell which page is open (${sdkError(pageRes)})`;
     return null;
@@ -1699,7 +1793,8 @@ async function putClipBack(c: Clip): Promise<void> {
     why = `Put back didn't work: ${String(e)}`;
   }
   pageChanged();
-  if (why) {
+  if (why && inDoc()) showNote(why);
+  else if (why) {
     eraserNote = why;
     showEraserMenu();
   }
@@ -1763,6 +1858,7 @@ async function onButton(button: ButtonId): Promise<void> {
   closeMenu();
   // First tap engages the tool; only a tap on the tool this toolbar already selected opens options.
   if (activeTool !== button) {
+    if (textToolOn()) return;
     if (button === 'pen') await readHostPen(); // pick up pen changes made in NOTE's own panel
     await selectTool(button);
     return;
@@ -1789,7 +1885,7 @@ async function onHold(button: HoldButton): Promise<void> {
   await toolTap;
   if (button === 'custom1' || button === 'custom2' || button === 'custom3') {
     // Already open: it stays as it is (the pen may be on it).
-    if (customOf(button)?.action === 'insert' && !(openMenu === 'insert' && insertOf === button)) showInsertMenu(button);
+    if (customOf(button)?.action === 'insert' && !inDoc() && !(openMenu === 'insert' && insertOf === button)) showInsertMenu(button);
     return;
   }
   if (openMenu !== button) await showToolMenu(button);
@@ -2083,6 +2179,7 @@ export async function captureSelect(tool: string | null): Promise<ToolId | null>
 
 /** Erase the ink spots of a pen tip double or triple tap (src/tapspots.ts). Returns what happened, in words. */
 export async function eraseSpots(taps: string, penWidth: number): Promise<string> {
+  if (inDoc()) return "tap spots left: erasing them doesn't work in PDFs";
   ownLassoUntil = Date.now() + 1500; // the lasso isn't the user's
   try {
     const direct = getSettings().tapDirect === true;
@@ -2246,11 +2343,20 @@ export async function startToolbar(): Promise<void> {
     if (e.kind === 'select' && e.type === 0) boxGone?.();
   });
   Toolbar.watchHostTool();
+  let docs = false;
+  const applyDocs = (now: Settings) => {
+    if (!!now.docsOn === docs) return;
+    docs = !!now.docsOn;
+    Toolbar.setDocs(docs);
+  };
+  applyDocs(s);
+  subscribeSettings(applyDocs);
 
   // Keep the pen size label current while the toolbar is on screen.
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let pageTimer: ReturnType<typeof setInterval> | null = null;
   onVisible(e => {
+    movedTo(!!e.doc);
     if (e.visible && !pageTimer) pageTimer = setInterval(() => void checkPage(), 1000);
     else if (!e.visible && pageTimer) {
       clearInterval(pageTimer);

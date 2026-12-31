@@ -12,6 +12,7 @@
  * The native side is android/.../MagWriteWindow.java.
  */
 import { ours, ownWriting } from './ownchange';
+import { isNote } from './pageapp';
 import { Dimensions, PixelRatio } from 'react-native';
 import { PluginCommAPI, PluginFileAPI, PluginNoteAPI, PointUtils } from 'sn-plugin-lib';
 import { Toolbar, emitter } from './native';
@@ -246,7 +247,7 @@ type Page = { path: string; page: number; w: number; h: number; k: number };
 /** The page showing now, or why MagWrite can't use it. */
 async function currentPage(): Promise<Page | string> {
   const [pathRes, pageRes]: any[] = await Promise.all([PluginCommAPI.getCurrentFilePath(), PluginCommAPI.getCurrentPageNum()]);
-  if (!pathRes?.success || !pathRes.result || typeof pageRes?.result !== 'number') return 'MagWrite works in a note.';
+  if (!pathRes?.success || !isNote(pathRes.result) || typeof pageRes?.result !== 'number') return 'MagWrite works in a note.';
   const path = String(pathRes.result), num = pageRes.result as number;
   if (page && page.path === path && page.page === num) return page;
   const size: any = await PluginFileAPI.getPageSize(path, num);

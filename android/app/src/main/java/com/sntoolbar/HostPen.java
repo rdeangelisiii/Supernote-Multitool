@@ -31,6 +31,13 @@ final class HostPen {
     static final String NOTE_APP = "superNoteNote";
     /** Owner name for our disable areas: "note_" targets NOTE, the rest identifies this plugin. */
     static final String AREA_OWNER = "note_floatingtoolbar";
+    /** The same two for Supernote's Document app (PDFs), as Notipal has them. */
+    static final String DOC_APP = "superNoteDocument", DOC_AREA_OWNER = "doc_floatingtoolbar";
+    private static volatile String docSent = "nothing sent to it";
+
+    static String docWords() {
+        return docSent;
+    }
 
     /** A rectangle this large tells the service to forget this owner's areas. */
     private static final int CLEAR_EXTENT = 18888;
@@ -59,20 +66,23 @@ final class HostPen {
         return null;
     }
 
-    /** Switch NOTE's tool. Returns false if the service is missing or refused. */
+    /** Switch NOTE's tool, or the Document app's while that is in front. Returns false if the service is missing or refused. */
     static boolean setPen(int type, int width, int color) {
+        boolean doc = HostApps.toDoc();
+        if (doc && HostApps.docText) return false; // the pen selects text there
         IBinder b = service();
         if (b == null) return false;
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(INTERFACE_TOKEN);
-            data.writeString(NOTE_APP);
+            data.writeString(doc ? DOC_APP : NOTE_APP);
             data.writeInt(type);
             data.writeInt(width);
             data.writeInt(color);
             boolean ok = b.transact(CODE_PEN_INFO, data, reply, 0);
-            Log.i(TAG, "setPen type=" + type + " width=" + width + " color=" + color + " ok=" + ok);
+            Log.i(TAG, "setPen type=" + type + " width=" + width + " color=" + color + " ok=" + ok + (doc ? " (Document)" : ""));
+            if (doc) docSent = "sent it type " + type + " width " + width + " color " + color + (ok ? "" : ", refused");
             return ok;
         } catch (Throwable t) {
             Log.w(TAG, "setPen failed: " + t);
@@ -129,7 +139,7 @@ final class HostPen {
         Parcel reply = Parcel.obtain();
         try {
             data.writeInterfaceToken(INTERFACE_TOKEN);
-            data.writeString(AREA_OWNER);
+            data.writeString(HostApps.toDoc() ? DOC_AREA_OWNER : AREA_OWNER);
             data.writeInt(rects.size());
             for (Rect r : rects) {
                 data.writeInt(r.left);

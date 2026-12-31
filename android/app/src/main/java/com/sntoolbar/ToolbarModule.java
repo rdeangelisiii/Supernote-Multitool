@@ -49,7 +49,6 @@ import java.util.concurrent.Executors;
  */
 public class ToolbarModule extends ReactContextBaseJavaModule {
     private static final String TAG = "FloatingToolbar";
-    private static final String NOTE_PKG = "com.ratta.supernote.note";
     private static final String PREFS = "floating_toolbar";
     private static final long WATCH_MS = 700;
     private static final float[] SCALES = {0.8f, 1.0f, 1.25f};
@@ -73,6 +72,12 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
 
     private boolean enabled;
     private volatile boolean noteInFront;
+    private volatile boolean docInFront; // the Document app, with Show in PDFs on
+
+    /** A page the toolbar and the shortcuts are for is in front: NOTE's, or a document's with Show in PDFs on. */
+    private boolean pageInFront() {
+        return noteInFront || docInFront;
+    }
     private int sizeLevel = 1;
     private boolean showSettings = true;
     private String tools = "pen,lasso,eraser"; // which of them are on the toolbar
@@ -219,6 +224,41 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
     }
 
     private HostLog hostLog;
+    private final Runnable docAreasAgain = () -> {
+        lastAreas = null;
+        updateDisabledAreas();
+    };
+
+    /** The Document app's own tool bar: no ink under it either, see there. */
+    private final DocBar docBar = new DocBar(main, this::screenSize, () -> {
+        if (!docInFront) return;
+        lastAreas = null;
+        updateDisabledAreas();
+    });
+
+    /** Nothing of ours needs blocking any more. After updates sent before. */
+    private void letGo() {
+        final List<Rect> rects = docInFront ? docBar.rects() : new ArrayList<>();
+        areas.execute(() -> HostPen.setDisabledAreas(rects));
+    }
+
+    /** Settings > Show in PDFs. */
+    @ReactMethod
+    public void setDocs(boolean on) {
+        main.post(() -> {
+            if (HostApps.docs == on) return;
+            HostApps.docs = on;
+            front(HostApps.docLast && frontPkg.equals(HostApps.DOC));
+            syncVisibility();
+        });
+    }
+
+    /** doc: the Document app is in front. (HostApps.docLast stays while a screen of ours, or Supernote's, is over it.) */
+    private void front(boolean doc) {
+        docInFront = doc && HostApps.docs;
+        if (docInFront) docBar.look();
+        lastAreas = null; // the areas have the app's name on them
+    }
 
         /** Resolves after ms milliseconds (JS timers don't run while the plugin is in the background). */
     @ReactMethod
@@ -240,13 +280,23 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
             if (size != null) m.putInt("size", size);
             if (color != null) m.putInt("color", color);
             m.putString("line", line);
-            int[] bar = HostLog.bar;
+            if (HostLog.doc) m.putBoolean("doc", true);
+            if (HostLog.doc && HostLog.docPicked) m.putBoolean("picked", true);
+            int[] bar = HostLog.doc ? null : HostLog.bar;
             if (bar != null) {
                 WritableArray at = Arguments.createArray();
                 for (int v : bar) at.pushInt(v);
                 m.putArray("bar", at);
             }
             emit("ftHostTool", m);
+        });
+        // The Document app opened its page to the pen: our no-ink areas go out again, once at once and once when it's done.
+        HostLog.docAreas = () -> main.post(() -> {
+            if (!docInFront) return;
+            main.removeCallbacks(docAreasAgain);
+            main.postDelayed(docAreasAgain, 30);
+            main.postDelayed(docAreasAgain, 150);
+            docBar.look();
         });
         hostLog.start();
         Thread others = new Thread(OtherPlugins::readLog, "toolbar-other-plugins"); // who asked for touches: see there
@@ -466,7 +516,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
             if (capture != null) capture.enabled = captureEnabled;
             if (on && sideBar == null) {
                 sideBar = new SideBarWatcher((g, words) -> {
-                    if (!captureOn || !noteInFront) return;
+                    if (!captureOn || !pageInFront()) return;
                     WritableMap m = Arguments.createMap();
                     m.putString("gesture", g);
                     m.putString("words", words);
@@ -639,7 +689,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
     public void eraserFind(Promise p) {
         Thread t = new Thread(() -> {
             synchronized (eraserCommand) {
-                if ("not looked up yet".equals(eraserCommand.words)) eraserCommand.look(ctx(), NOTE_PKG);
+                if ("not looked up yet".equals(eraserCommand.words)) eraserCommand.look(ctx(), HostApps.NOTE);
             }
             DexRun.Message[] m = eraserCommand.found;
             p.resolve((m == null ? "no " : m[2] != null ? "yes, with Region " : "yes ") + eraserCommand.words);
@@ -1039,7 +1089,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
             previewShown = false;
             lastAreas = null;
             if (areasInUse()) updateDisabledAreas();
-            else areas.execute(HostPen::clearDisabledAreas);
+            else letGo();
         }
     }
 
@@ -1062,7 +1112,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
             } else main.postDelayed(magBack, 400);
             lastAreas = null;
             if (areasInUse()) updateDisabledAreas();
-            else areas.execute(HostPen::clearDisabledAreas);
+            else letGo();
         });
     }
 
@@ -1082,7 +1132,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
         magOld = null;
         lastAreas = null;
         if (areasInUse()) updateDisabledAreas();
-        else areas.execute(HostPen::clearDisabledAreas);
+        else letGo();
     };
 
     // Supernote keeps one list of no-ink areas, and whoever sent one last replaces it. NOTE sends its own now and then (after an
@@ -1232,13 +1282,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
                 Bitmap b = null;
                 if (Build.VERSION.SDK_INT >= 28) {
                     try {
-                        android.graphics.ImageDecoder.Source source = android.graphics.ImageDecoder.createSource(new java.io.File(src));
-                        b = android.graphics.ImageDecoder.decodeBitmap(source, (decoder, info, s) -> {
-                            decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
-                            int w = info.getSize().getWidth(), h = info.getSize().getHeight();
-                            float k = Math.min(1f, Math.min((float) maxW / w, (float) maxH / h));
-                            if (k < 1f) decoder.setTargetSize(Math.max(1, Math.round(w * k)), Math.max(1, Math.round(h * k)));
-                        });
+                        b = PictureDecoder.decode(src, maxW, maxH); // in a class of its own: see there
                     } catch (Throwable e) {
                         b = null;
                     }
@@ -1430,7 +1474,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
         pickerShown = false;
         lastAreas = null;
         if (areasInUse()) updateDisabledAreas();
-        else areas.execute(HostPen::clearDisabledAreas);
+        else letGo();
     }
 
     @ReactMethod
@@ -1740,7 +1784,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
         updateMonitor();
         lastAreas = null;
         if (areasInUse()) updateDisabledAreas();
-        else areas.execute(HostPen::clearDisabledAreas);
+        else letGo();
         if (was) {
             WritableMap m = Arguments.createMap();
             m.putString("kind", "closed");
@@ -1922,6 +1966,8 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
                 + "\nSide bar: " + (sideBar != null ? sideBar.status : "off")
                 + "\nStylus button: " + (penLog != null ? penLog.status() : "off")
                 + "\nButtons kept free of ink: " + guard.words()
+                + "\nPDFs: " + HostApps.words()
+                + "\nThe PDF app's tool bar: " + docBar.words()
                 + "\nToolbar touch area: " + ToolbarView.touchRegionStatus));
     }
 
@@ -1937,7 +1983,8 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
                     if (gesture.endsWith("Spread") || gesture.endsWith("Pinch")) {
                         if (settingsInkBlock) return; // fingers on Settings, not on the note
                         boolean two = gesture.startsWith("f2"), three = gesture.startsWith("f3");
-                        if (magGestures && noteInFront && (two ? magTwo : three && magThree)) {
+                        if (magGestures && (two ? magTwo : three && magThree)) {
+                            if (!noteInFront) return; // MagWrite only works in notes
                             WritableMap g = Arguments.createMap();
                             g.putString("gesture", gesture.endsWith("Spread") ? "open" : "close");
                             String[] xy = words.split(",");
@@ -1981,7 +2028,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
 
                 @Override
                 public boolean noteInFront() {
-                    return noteInFront;
+                    return pageInFront();
                 }
 
                 @Override
@@ -2036,11 +2083,13 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
                 if (!pkg.equals(lastPkg) || !act.equals(lastAct)) {
                     lastPkg = pkg;
                     lastAct = act;
-                    final boolean note = NOTE_PKG.equals(pkg);
+                    final boolean note = HostApps.NOTE.equals(pkg), doc = HostApps.DOC.equals(pkg);
                     final String fp = pkg, fa = act;
                     Log.i(TAG, "front: " + pkg + "/" + act);
                     main.post(() -> {
                         noteInFront = note;
+                        if (note || doc) HostApps.docLast = doc;
+                        front(doc);
                         if (!note && magWin != null && magWin.isOpen()) closeMag("left NOTE");
                         frontPkg = fp;
                         frontActivity = fa;
@@ -2063,15 +2112,17 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
     private String frontPkg = "", frontActivity = "";
 
     private void syncVisibility() {
-        boolean want = enabled && noteInFront;
+        boolean want = enabled && pageInFront();
         boolean one = freeJson.isEmpty();
         updatePenLog();
+        if (want && barShown()) updateDisabledAreas(); // from a note to a document, or back, it stays
         if (toolbarAttached && !(want && one)) detachToolbar();
         if (freeShown() && !(want && !one)) hideFree();
         if (want && one && !toolbarAttached) attachToolbar();
         else if (want && !one && !freeShown()) showFree();
         WritableMap m = Arguments.createMap();
         m.putBoolean("visible", barShown());
+        m.putBoolean("doc", HostApps.toDoc());
         m.putString("pkg", frontPkg);
         m.putString("activity", frontActivity);
         emit("ftVisible", m);
@@ -2221,7 +2272,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
         free.hide();
         lastAreas = null;
         if (areasInUse()) updateDisabledAreas();
-        else areas.execute(HostPen::clearDisabledAreas);
+        else letGo();
     }
 
     private void applyConfig() {
@@ -2430,7 +2481,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
         toolbarAttached = false;
         penOverToolbar = false;
         lastAreas = new ArrayList<Rect>().toString(); // the clear below leaves no areas
-        areas.execute(HostPen::clearDisabledAreas); // same lane as updates, so it always comes last
+        letGo(); // same lane as updates, so it always comes last
         if (areasInUse()) {
             lastAreas = null;
             updateDisabledAreas(); // what still needs blocking (Settings open, the box, a preview)
@@ -2736,6 +2787,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
         // the pen hovers over it, so a line drawn from the page keeps inking underneath.
         // While the pen is away they are all on: see PenGuard.
         rects.addAll(ownRects(guard.on()));
+        if (docInFront) rects.addAll(docBar.rects());
         if (magRect == null) {
             if (rects.isEmpty() && guard.noteIsLast()) { // nothing of ours is there to take back
                 lastAreas = null;
@@ -2977,6 +3029,7 @@ public class ToolbarModule extends ReactContextBaseJavaModule {
     public void invalidate() {
         watching = false;
         main.post(() -> {
+            docBar.stop();
             if (capture != null) capture.stop();
             if (sideBar != null) sideBar.stop();
             if (penLog != null) penLog.stop();

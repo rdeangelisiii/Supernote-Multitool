@@ -1,5 +1,7 @@
 package com.sntoolbar;
 
+import android.graphics.Rect;
+
 import android.util.Log;
 
 import java.io.BufferedReader;
@@ -26,7 +28,19 @@ final class HostLog {
     }
 
     private static final Pattern PEN = Pattern.compile("sendPenInfo:?\\s+type\\s+(-?\\d+)\\s+width\\s+(-?\\d+)\\s+color\\s+(-?\\d+)");
-    private static final Pattern ERASER = Pattern.compile("sendEraserInfo\\s+(-?\\d+)");
+    /** The Document app's own way to say it, with the pen service's width and not a step of the list. */
+    private static final Pattern DOC_PEN = Pattern.compile("sendPenInfo:?\\s+type:?\\s+(-?\\d+)\\s+width:\\s*(-?\\d+)\\s+color:\\s*(-?\\d+)");
+    private static final Pattern DOC_TOOL = Pattern.compile("\\bsend(?:Pen|Eraser|RecognitionEraser|Region)Info\\b");
+    /** Where its tool bar is while it floats. See DocBar. */
+    private static final Pattern DOC_BAR = Pattern.compile("floatingBar rect\\D*(\\d+)[.\\d]*,(\\d+)[.\\d]*,(\\d+)[.\\d]*,(\\d+)");
+    private static final Pattern DOC_OPEN = Pattern.compile("\\bsendWritable\\b.*\\btrue\\b");
+    /** It calls these for a tool that was tapped, but also when it only says its own tool again: then AGAIN comes just before. */
+    private static final Pattern DOC_PICK = Pattern.compile("\\b(?:penClick type|onEraserClick|onRegionClick|eraserSelect|sidebarRegionClick|sidebarEraserClick)\\b");
+    private static final String DOC_AGAIN = "showPenOrEraserSelect";
+    private long docPickedAt = 0, docAgainAt = 0; // 0: not since its last tool line
+    /** The tool being told of was picked in the Document app's own tool bar. Only for the listener, while it's being told. */
+    static volatile boolean docPicked = false;
+    private static final Pattern ERASER = Pattern.compile("sendEraserInfo:?\\s+(?:type:\\s*)?(-?\\d+)");
     private static final Pattern RECOG_ERASER = Pattern.compile("sendRecognitionEraserInfo:\\s*(-?\\d+)");
     private static final Pattern LASSO = Pattern.compile("\\bsendRegionInfo\\b");
     /** NOTE's two-finger hold (its temporary eraser) starting (true) and ending (false). */
@@ -40,7 +54,8 @@ final class HostLog {
     /** The stylus button's last press was a double one (NOTE's lasso). */
     static volatile boolean buttonDouble = false;
 
-    private static final String[] FOLLOW = {"logcat", "-T", "1", "-v", "brief", "-s", "HandWriteClient:D", "drawAPP:I", "NotePresenter:I"};
+    private static final String[] FOLLOW = {"logcat", "-T", "1", "-v", "brief", "-s", "HandWriteClient:D", "drawAPP:I", "NotePresenter:I",
+            "Document:D", "DocumentActivity:D", "HandWritePresenter:V", "SideBarView:I", "ToolBarView:I"};
     private static final String[] RECENT = {"logcat", "-d", "-t", "400", "-v", "brief", "-s", "HandWriteClient:D"};
 
     /** Told of every stroke NOTE records on the page: its pen type (3 region, 9 stroke eraser, 4 lasso, others pens). */
@@ -69,6 +84,10 @@ final class HostLog {
 
     /** Where NOTE's own tool bar was last: left, top, width, height. null: not seen yet. */
     static volatile int[] bar;
+    /** The line told of last was the Document app's. Only for the listener, while it's being told. */
+    static volatile boolean doc = false;
+    /** Told when the Document app opened its page to the pen, which takes our no-ink areas away. */
+    static volatile Runnable docAreas;
 
     /** NOTE's log has told of a stroke, so it tells of every one. */
     static volatile boolean trailsSeen = false;
@@ -88,7 +107,16 @@ final class HostLog {
     /** Parse one log line; true if it was a tool line. */
     private boolean handle(String line) {
         if (line != null && !line.contains("HandWriteClient")) {
-            erasers(line);
+            if (line.startsWith("Document", 2) || line.startsWith("HandWritePresenter", 2) || line.startsWith("SideBarView", 2)
+                    || line.startsWith("ToolBarView", 2)) document(line);
+            else erasers(line);
+            return false;
+        }
+        doc = line != null && HostApps.fromDoc(line);
+        if (doc && !HostApps.docs) return false;
+        if (doc && DOC_OPEN.matcher(line).find()) {
+            Runnable to = docAreas;
+            if (to != null) to.run();
             return false;
         }
         if (line == null || !line.contains("HandWriteClient") || line.contains("DigestHandWriteClient") || line.contains("reply")) {
@@ -101,24 +129,33 @@ final class HostLog {
             int w = toInt(at.group(4)), h = toInt(at.group(5));
             // Its tool bar, when it shows, is the first: a long strip along an edge.
             if (toInt(at.group(1)) == 0 && Math.min(w, h) > 0 && Math.min(w, h) <= 250 && Math.max(w, h) >= 1000) {
-                bar = new int[] {toInt(at.group(2)), toInt(at.group(3)), w, h};
+                if (!doc) bar = new int[]{toInt(at.group(2)), toInt(at.group(3)), w, h};
             }
             if (to != null) to.onArea(toInt(at.group(1)), toInt(at.group(2)), toInt(at.group(3)), w, h);
             return false;
         }
         Matcher m = PEN_END.matcher(line);
         if (m.find()) {
+            if (doc) return false; // Settings > Eraser and MagWrite go by NOTE's
             listener.onTool("penEnd", toInt(m.group(1)), null, null, line);
             return false;
         }
-        m = PEN.matcher(line);
+        m = (doc ? DOC_PEN : PEN).matcher(line);
+        docPicked = false;
+        if (doc && DOC_TOOL.matcher(line).find()) {
+            docPicked = System.currentTimeMillis() - docPickedAt < 1000;
+            docPickedAt = docAgainAt = 0;
+            HostApps.docTool(line, docPicked);
+        }
         if (m.find()) {
             listener.onTool("pen", toInt(m.group(1)), toInt(m.group(2)), toInt(m.group(3)), line);
             return true;
         }
         m = ERASER.matcher(line);
         if (m.find()) {
-            listener.onTool("eraser", toInt(m.group(1)), null, null, line);
+            Integer kind = toInt(m.group(1));
+            if (doc && kind != null) kind = kind == 0 ? kind : kind == 1 ? (Integer) 2 : null; // it numbers them its own way: 1 is Region
+            listener.onTool("eraser", kind, null, null, line);
             return true;
         }
         m = RECOG_ERASER.matcher(line);
@@ -138,8 +175,39 @@ final class HostLog {
         return false;
     }
 
+    /** The Document app's own lines. */
+    private void document(String line) {
+        if (!HostApps.docs || !HostApps.fromDoc(line)) return;
+        if (HostApps.textTool(line)) {
+            doc = true;
+            listener.onTool("docText", HostApps.docText ? 1 : 0, null, null, line);
+        } else if (line.contains("getDisableRect: floatingBar")) {
+            Matcher m = DOC_BAR.matcher(line);
+            if (m.find()) floatsAt(new Rect(toInt(m.group(1)), toInt(m.group(2)), toInt(m.group(1)) + toInt(m.group(3)), toInt(m.group(2)) + toInt(m.group(4))));
+        } else if (line.contains("floating state 0") || line.contains("setToolBarOrientation")) {
+            floatsAt(null);
+        } else if (line.contains(DOC_AGAIN)) {
+            docAgainAt = System.currentTimeMillis();
+            docPickedAt = 0;
+        } else if (DOC_PICK.matcher(line).find()) {
+            long now = System.currentTimeMillis();
+            if (now - docAgainAt > 1000) docPickedAt = now;
+        } else if (line.contains("DisableWriteArea")) {
+            Runnable to = docAreas;
+            if (to != null) to.run();
+        }
+    }
+
+    private static void floatsAt(Rect now) {
+        if (java.util.Objects.equals(now, DocBar.floating)) return;
+        DocBar.floating = now;
+        Runnable to = docAreas;
+        if (to != null) to.run();
+    }
+
     private void erasers(String line) {
         Matcher m;
+        doc = false;
         if (line.contains("loadLayer")) {
             Redraws to = redraws;
             if (to == null) return;
@@ -156,7 +224,10 @@ final class HostLog {
             int with = CaptureMonitor.strokeWith;
             Integer type = m.find() ? toInt(m.group(1)) : null;
             if (type == null) return;
-            if (with != 0) listener.onTool("penEraser", type, with, null, line);
+            // The drawing is done by one part of the system for both apps: whose stroke it is, is told by the one in front.
+            boolean inDoc = HostApps.docLast;
+            if (inDoc) HostApps.docStroke();
+            if (with != 0 && !inDoc) listener.onTool("penEraser", type, with, null, line);
             trailsSeen = true;
             Trails too = trailsToo;
             if (too != null) too.onTrail(type);
@@ -226,6 +297,7 @@ final class HostLog {
             try (BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()))) {
                 String line;
                 while ((line = r.readLine()) != null) {
+                    if (HostApps.fromDoc(line)) continue; // the plugin starts with NOTE's
                     if (PEN_END.matcher(line).find()) end = line;
                     if (line.contains("rectList.get(0)")) handle(line); // where its tool bar is
                     if (line.contains("sendPenInfo") || line.contains("sendEraserInfo")

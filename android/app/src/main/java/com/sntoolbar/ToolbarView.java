@@ -1029,6 +1029,7 @@ final class ToolbarView extends View {
         int penType, penColor;
         boolean menu; // the pen held on it opens a menu
         boolean menuFirst; // ... and so does a tap: at the touch, like Pen, Lasso and Eraser
+        boolean off; // it does nothing here (in a PDF): drawn gray
     }
 
     private Custom[] customs = new Custom[0];
@@ -1050,6 +1051,7 @@ final class ToolbarView extends View {
                 c.penColor = o.optInt("penColor", 0);
                 c.menu = o.optBoolean("menu", false);
                 c.menuFirst = o.optBoolean("menuFirst", false);
+                c.off = o.optBoolean("off", false);
                 list.add(c);
             }
         } catch (Exception ignored) {
@@ -2070,6 +2072,8 @@ final class ToolbarView extends View {
         }
     }
 
+    private static final int OFF = 0xFFB4B4B4;
+
     private void drawIcon(Canvas canvas, String which, float cx, float cy) {
         float s = d * 0.46f; // icon box size
         switch (which) {
@@ -2077,7 +2081,19 @@ final class ToolbarView extends View {
             case LASSO: drawLasso(canvas, cx, cy, s); break;
             case ERASER: drawEraser(canvas, cx, cy, s, eraserKind); break;
             case SETTINGS: drawGear(canvas, cx, cy, s); break;
-            default: drawCustom(canvas, custom(which), cx, cy, s); break;
+            default:
+                Custom c = custom(which);
+                int black = stroke.getColor(), ink = fill.getColor(), words = text.getColor();
+                if (c != null && c.off) {
+                    stroke.setColor(OFF);
+                    fill.setColor(OFF);
+                    text.setColor(OFF);
+                }
+                drawCustom(canvas, c, cx, cy, s);
+                stroke.setColor(black);
+                fill.setColor(ink);
+                text.setColor(words);
+                break;
         }
     }
 

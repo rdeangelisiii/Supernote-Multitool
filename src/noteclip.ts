@@ -9,6 +9,7 @@ import { PluginCommAPI, PluginFileAPI, PluginNoteAPI } from 'sn-plugin-lib';
 import { freeElements } from './elements';
 import { Toolbar, onNoteChange } from './native';
 import { withTimeout } from './notewait';
+import { isNote } from './pageapp';
 import { onOwnChange, onOwnWriting, wasOwnDelete } from './ownchange';
 import { getSettings, subscribeSettings, type Settings } from './settings';
 import { aboutToGo, each, keyOf, type Place } from './undoclip';
@@ -97,7 +98,7 @@ function drop(): void {
 
 async function openPage(): Promise<Place | null> {
   const [path, page]: any[] = await Promise.all([PluginCommAPI.getCurrentFilePath(), PluginCommAPI.getCurrentPageNum()]);
-  if (!path?.success || !path.result || !page?.success || typeof page.result !== 'number') return null;
+  if (!path?.success || !isNote(path.result) || !page?.success || typeof page.result !== 'number') return null;
   return { path: String(path.result), page: page.result };
 }
 

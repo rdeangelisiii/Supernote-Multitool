@@ -1,6 +1,6 @@
 {
   "name": "FloatingToolbar",
-  "version": "1.0.2",
+  "version": "1.0.4",
   "description": "A floating toolbar and more for Supernote notes: quick tools, shortcuts, a zoom window for writing, and a clipboard.",
   "private": true,
   "scripts": {

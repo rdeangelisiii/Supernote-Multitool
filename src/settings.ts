@@ -38,6 +38,8 @@ export interface Settings {
   x: number; // -1 = default spot
   y: number;
   lastPen: PenState | null;
+  docsOn?: boolean; // the toolbar and the shortcuts also work in Supernote's Document app (PDFs)
+  docPen?: string; // as notePen, for the Document app
   notePen?: string; // the pen NOTE last said is its own ("type|width|color" as in its log): the same one again is no new choice
   favorites: (PenState | null)[]; // MAX_FAVORITES fixed slots; null = empty slot
   eraserMode: 'spot' | 'stroke' | 'region'; // which of Supernote's erasers the eraser button selects

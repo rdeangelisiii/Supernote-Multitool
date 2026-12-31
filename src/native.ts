@@ -45,7 +45,8 @@ interface NativeToolbar {
   autoRotate(): Promise<string>;
   /** With Auto rotate on: a quarter turn, until the next drag. */
   turnToolbar(): void;
-  setPen(type: number, width: number, color: number): Promise<boolean>;
+  setPen(type: number, width: number, color: number): Promise<boolean>; // NOTE's tool, or the Document app's while that's in front
+  setDocs(on: boolean): void; // Settings > Show in PDFs: see HostApps.java
   showMenu(json: string): void;
   hideMenu(): void;
   getPrefs(): Promise<string | null>;
@@ -249,7 +250,7 @@ export function onMenuClosed(cb: () => void) {
   return emitter.addListener('ftMenuClosed', () => cb());
 }
 
-export function onVisible(cb: (e: { visible: boolean; pkg: string; activity: string }) => void) {
+export function onVisible(cb: (e: { visible: boolean; doc?: boolean; pkg: string; activity: string }) => void) {
   return emitter.addListener('ftVisible', cb);
 }
 
@@ -259,11 +260,12 @@ export function onNoteChange(cb: (e: { kind: string; type: number }) => void) {
 }
 
 export interface HostToolEvent {
-  kind: 'pen' | 'eraser' | 'lasso' | 'gesture' | 'penEnd' | 'penEraser'; // the last two: see HostLog.java; gesture: NOTE's two-finger hold, type 1 start / 0 end
+  kind: 'pen' | 'eraser' | 'lasso' | 'gesture' | 'penEnd' | 'penEraser' | 'docText'; // the last three: see HostLog.java; gesture: NOTE's two-finger hold, type 1 start / 0 end
   type?: number;
   size?: number;
   color?: number;
   line: string;
+  doc?: boolean; // the Document app's, not NOTE's
   bar?: number[]; // where NOTE's own tool bar was last: left, top, width, height in px
 }
 

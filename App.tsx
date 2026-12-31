@@ -44,6 +44,7 @@ import { isTool, MAX_SYMBOLS, QUICK_ACTIONS, QUICK_TIMES, quickTapOn, readQuick,
 import { useEndDiag } from './src/eraserend';
 import { versionName } from './PluginConfig.json';
 import { cancelInsert, insertScreenOn, onInsertScreen } from './src/insertscreen';
+import { saveLogFile } from './src/startlog';
 import { ClipScreen, clipScreenOn, onClipScreen } from './src/clipscreen';
 import { noteClipDiag } from './src/noteclip';
 import { readFingerSymbol, standardSwipe } from './src/fingersymbols';
@@ -265,6 +266,7 @@ function extrasFor(s: Settings, k: number): string {
 const TILES_ACROSS = 5;
 const TILE_GAP = 8; // between neighbouring tiles
 const TILE_PAD = 6;
+const NARROW_TILE = 165; // on a tile smaller than this (Nomad, A5 X, A6 X) Rotate goes under the name, or it would cover the picture
 const TILES_SIDE = 8;
 
 const LAYOUTS: { value: Settings['layout']; label: string }[] = [
@@ -339,14 +341,15 @@ function ShapesTab({ s, tileW }: { s: Settings; tileW: number }) {
           ) : value !== 'auto' ? (
             <ShapeDrawing s={s} shape={key} w={picW - 8} h={picH - 8} />
           ) : (
-            <View style={{ alignItems: 'center' }}>
+            <View style={{ alignItems: 'center', marginTop: tileW < NARROW_TILE ? 0 : 18 /* clear of Rotate */ }}>
               <Text style={styles.autoPic}>Morphing</Text>
               <View style={{ flexDirection: 'row', marginTop: 6 }}>
                 {AUTO_MINIS.map(m => {
                   const p = SHAPE_PICTURES[m.key];
-                  const k = Math.min(1, 56 / p.w, 56 / p.h);
+                  const box = Math.min(64, Math.floor(picW / 2) - 6); // two side by side, also on a narrow screen
+                  const k = Math.min(1, (box - 8) / p.w, (box - 8) / p.h);
                   return (
-                    <View key={m.key} style={[styles.autoMini, s.autoAlt === m.alt && styles.autoMiniOn]}>
+                    <View key={m.key} style={[styles.autoMini, { width: box, height: box }, s.autoAlt === m.alt && styles.autoMiniOn]}>
                       <Image source={{ uri: p.uri }} style={{ width: p.w * k, height: p.h * k }} resizeMode="contain" />
                     </View>
                   );
@@ -356,7 +359,7 @@ function ShapesTab({ s, tileW }: { s: Settings; tileW: number }) {
           )}
         </View>
         <Text style={styles.tileText}>{label}</Text>
-        <Pressable style={styles.rotateBtn} onPress={() => rotate(value)}>
+        <Pressable style={[styles.rotateBtn, tileW < NARROW_TILE && styles.rotateUnder]} onPress={() => rotate(value)}>
           <Text style={styles.rotateText}>Rotate</Text>
         </Pressable>
       </Pressable>
@@ -1433,7 +1436,7 @@ function ClipboardTab({ s }: { s: Settings }) {
       <Text style={styles.tabHint}>
         {'• Clear page: NOTE can\'t undo it, and Restore page only works until the plugin restarts.\n' +
           '• MagWrite: its undo ends when you close the zoom window or turn the page.\n' +
-          '• Direct erase (Shortcuts > Pen tip): it resets NOTE\'s undo.\n' +
+          '• Direct erase (a choice under Auto-erase tap spots, in Shortcuts > Pen tip): it resets NOTE\'s undo.\n' +
           '• Erase All, NOTE\'s erasers and lasso: for when NOTE\'s undo doesn\'t go back far enough.'}
       </Text>
       <Text style={styles.tabHint}>
@@ -1509,6 +1512,50 @@ function InsertScreen(): React.JSX.Element {
       </View>
       <Text style={styles.permText}>Opening the file chooser…</Text>
     </View>
+  );
+}
+
+/** What the log file gets besides the start and the system log (ToolbarLog.java): how things are set, and no names or drawings. */
+async function logText(s: Settings): Promise<string> {
+  const set = Object.entries(s).filter(([, v]) => typeof v === 'boolean' || typeof v === 'number').map(([k, v]) => `${k}=${v}`);
+  const out = ['===== Settings =====', set.join(', '), `pen: ${JSON.stringify(s.lastPen)}, NOTE's: ${s.notePen ?? '?'}, eraser: ${s.eraserMode}`];
+  out.push(`custom buttons: ${s.customButtons.map(c => (c.enabled ? c.action : 'off')).join(', ')}`);
+  try {
+    out.push('', '===== Pen, touch and side bar =====', await Toolbar.captureStats());
+    out.push(`Can draw over other apps: ${await Toolbar.canDrawOverlays()}`);
+  } catch (e) {
+    out.push(`couldn't be read: ${String(e)}`);
+  }
+  return out.join('\n');
+}
+
+function LogFile({ s }: { s: Settings }): React.JSX.Element {
+  const [said, setSaid] = useState('');
+  return (
+    <Fold id="settings:Help" title="Help" sum="Create debug log file">
+      <View style={styles.row}>
+        <View style={styles.rowText}>
+          <Text style={styles.label}>Create debug log file</Text>
+          <Text style={styles.hint}>
+            If something doesn't work, send this file to the person who makes Multitool. Nothing is sent by itself.{'\n'}
+            • In it: tablet model, system version, your Multitool settings, error messages, and what Multitool did and when.{'\n'}
+            • Not in it: your writing, file names, symbols, passwords, accounts or the names of other apps.{'\n'}
+            • Sensitive? It shows when you used the tablet, and an error message could hold something unexpected. It's plain
+            text, so read it before you share it.{'\n'}
+            • Where: the EXPORT folder, as Multitool-log-(date).txt. Get it by USB or by syncing EXPORT, then upload it.
+          </Text>
+          {said ? <Text style={styles.hint}>{said}</Text> : null}
+        </View>
+        <Pressable
+          style={styles.segBtn}
+          onPress={async () => {
+            setSaid('Working on it…');
+            setSaid(await saveLogFile(await logText(s)));
+          }}>
+          <Text style={styles.segText}>Create</Text>
+        </Pressable>
+      </View>
+    </Fold>
   );
 }
 
@@ -2487,6 +2534,12 @@ function SettingsScreen({ closing }: { closing: boolean }): React.JSX.Element {
             value={s.showAtStartup}
             onChange={v => updateSettings({ showAtStartup: v })}
           />
+          <Toggle
+            label="Show in PDFs"
+            hint="Test feature, not fully implemented. Tools, shortcuts and page buttons also work in PDFs. What only works in notes is gray there."
+            value={!!s.docsOn}
+            onChange={v => updateSettings({ docsOn: v })}
+          />
           <View style={{ flexDirection: 'row' }}>
             <View style={{ flex: 1 }}>
               <Toggle
@@ -2566,7 +2619,7 @@ function SettingsScreen({ closing }: { closing: boolean }): React.JSX.Element {
           />
           <Toggle
             label="Pull tab always"
-            hint="(Wait! I actually like the pull tab! Please have it always showing.)"
+            hint="Shows the tab wherever the toolbar is, not only at the top of the screen."
             value={!!s.pullTab}
             onChange={v => updateSettings({ pullTab: v })}
             joined
@@ -2654,6 +2707,7 @@ function SettingsScreen({ closing }: { closing: boolean }): React.JSX.Element {
             ))}
           </View>
         </Fold>
+        <LogFile s={s} />
         <Fold id="settings:Plugin" title="Plugin" sum={'Uninstall'}>
           <View style={styles.row}>
             <View style={styles.rowText}>
@@ -2768,6 +2822,7 @@ const styles = StyleSheet.create({
   autoMiniOn: { borderWidth: 2, borderColor: '#000' },
   tileText: { fontSize: 16, color: '#000', textAlign: 'center', marginTop: 6 },
   rotateBtn: { position: 'absolute', top: 6, right: 6, backgroundColor: '#fff', borderWidth: 1.2, borderColor: '#000', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
+  rotateUnder: { position: 'relative', top: 0, right: 0, marginTop: 6 },
   rotateText: { fontSize: 14, color: '#000' },
   rowBlock: { paddingHorizontal: 24, paddingVertical: 12, borderBottomWidth: 1, borderColor: '#bbb' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10, marginLeft: -8 },

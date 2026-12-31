@@ -3,6 +3,9 @@
 A floating toolbar and more for Supernote's NOTE app. Your tools, favorite pens, page buttons, shortcuts, a zoom
 window for small writing, and a clipboard for what you erased, all without leaving the page.
 
+**Made for notes.** It can also show in PDFs, but that's a test feature and not fully implemented: see [PDFs](#pdfs-test-feature).
+You can insert a PDF's pages into a note as pictures.
+
 Made for the **Supernote Manta** (firmware Chauvet 3.30.45 or later), and only tested there. It may also run on the
 Nomad, A5 X and A6 X with firmware that supports plugins.
 
@@ -57,6 +60,14 @@ Choose what the pen's eraser end does: Spot, Stroke or Region.
 Keeps up to 100 things you erased, deleted or cut, with a picture of each. **Put back** returns one to the page. It
 can't keep everything: headings and links, for example, aren't kept.
 
+### PDFs (test feature)
+**Settings > Toolbar > Show in PDFs** also shows the toolbar in Supernote's PDF reader. It's off until you turn it on.
+- **Meant to work there:** the pens, lasso and erasers, Quick Tap, the shortcuts that switch tools, and the next, previous, first
+  and last page buttons.
+- **Only in notes:** Insert, MagWrite, the button back to the page you were on, Erase All, Clear page and the Multitool Clipboard.
+  Their buttons are gray in a PDF.
+- It has only been tried on a Manta. Try it on a PDF you don't mind marking first.
+
 ## Install
 
 1. Download the `.snplg` file from the [latest release](https://github.com/rdeangelisiii/supernote-multitool/releases/latest)
@@ -68,6 +79,21 @@ If the toolbar isn't there, tap **Multitool** in NOTE's side bar. That shows and
 
 Multitool replaces Floating Toolbar, its test version. The two can't be installed side by side.
 
+## If it doesn't work
+
+Multitool can create a debug log file. Nothing is sent by itself: get the file off the tablet (USB, or let the EXPORT folder
+sync), read it, then upload or send it.
+
+- **Settings opens:** go to **Settings > Help > Create debug log file**. The file is `EXPORT/Multitool-log-….txt`.
+- **Multitool can't start:** it opens a small screen with the same button. It also saves `EXPORT/Multitool-problem.txt` by itself,
+  within about a minute of being turned on, if it may change files.
+
+- **In it:** the tablet's model, screen and system version, your Multitool settings, error messages, and what Multitool did and
+  when, such as which pen was picked.
+- **Not in it:** your writing, file names, symbols you drew, passwords, accounts and the names of other apps.
+- **Could it hold something sensitive?** It shows when you used the tablet. An error message could also hold something that wasn't
+  foreseen, so read the file before you post it in public. It's plain text.
+
 ## Good to know
 
 - **It relies on unofficial parts of Supernote's system.** Supernote's plugin tools can't float a toolbar over a note or
@@ -78,8 +104,8 @@ Multitool replaces Floating Toolbar, its test version. The two can't be installe
 
 ## Privacy
 
-Multitool doesn't use the internet and doesn't ask for permission to. Your settings and the clipboard stay on your
-Supernote. To delete what the clipboard holds, use **Clear all** before you uninstall.
+Multitool doesn't use the internet and doesn't ask for permission to. Your settings, the clipboard and any log file
+stay on your Supernote unless you send them yourself. To delete what the clipboard holds, use **Clear all** before you uninstall.
 
 ## Build it yourself
 
